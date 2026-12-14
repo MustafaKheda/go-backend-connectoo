@@ -8,7 +8,7 @@ Phase 1 foundation for the service marketplace modular monolith API.
 - [chi](https://github.com/go-chi/chi) router
 - PostgreSQL (`pgx` driver via `database/sql`)
 - [golang-migrate](https://github.com/golang-migrate/migrate) for SQL migrations
-- Docker Compose for local PostgreSQL
+- Native PostgreSQL for desktop development
 
 ## Project layout
 
@@ -21,57 +21,53 @@ Phase 1 foundation for the service marketplace modular monolith API.
 │   └── shared/           # Response helpers, errors, middleware
 ├── migrations/           # Sequential SQL migrations
 ├── docs/                 # Backend documentation
-├── docker-compose.yml
-├── Makefile
-└── .env.example
+├── vendor/               # Go dependencies for offline builds
+└── Makefile
 ```
 
-## Prerequisites
+## Desktop quick start
 
-- Go 1.26+
-- Docker and Docker Compose
-- [golang-migrate CLI](https://github.com/golang-migrate/migrate/tree/master/cmd/migrate#installation)
+Install Go 1.26.3, PostgreSQL server and client tools, and the PostgreSQL-enabled
+`migrate` CLI before going offline. Run the commands below from the repository
+root in a macOS or Linux shell. The checked-in `vendor/` directory supplies the
+Go dependencies.
 
-## Quick start
+```sh
+export GOTOOLCHAIN=local GOPROXY=off
+go version
+go build -mod=vendor ./...
+go test -mod=vendor ./...
+```
 
-1. Copy environment variables:
+For a first-time setup, create a cluster owned by your desktop user. It listens
+only on a Unix socket inside a private directory. Keep the printed directory
+path to restart this cluster in a later session.
 
-   ```bash
-   cp .env.example .env
-   export $(grep -v '^#' .env | xargs)
-   ```
+```sh
+export PGHOST=$(mktemp -d /tmp/connectoo-pg.XXXXXXXX)
+echo "$PGHOST"
+initdb -D "$PGHOST/data" -U connectoo --auth-local=trust --auth-host=reject
+pg_ctl -D "$PGHOST/data" -l "$PGHOST/server.log" -o "-k $PGHOST -c listen_addresses=''" -w start
+createdb -U connectoo connectoo
+```
 
-2. Start PostgreSQL:
+Apply the migrations and run the API in the same shell. If the CLI was installed
+with Go, add its bin directory to your PATH first.
 
-   ```bash
-   docker compose up -d
-   ```
+```sh
+export PATH="$(go env GOPATH)/bin:$PATH"
+export DATABASE_URL="postgresql://connectoo@/connectoo?host=$PGHOST&sslmode=disable"
+export JWT_ACCESS_SECRET=$(openssl rand -hex 32)
+export JWT_REFRESH_SECRET=$(openssl rand -hex 32)
+migrate -path migrations -database "$DATABASE_URL" up
+go run -mod=vendor ./cmd/api
+```
 
-3. Run migrations (required before auth endpoints work):
-
-   ```bash
-   make migrate-up
-   ```
-
-   Confirm tables exist: `users`, `refresh_tokens`. If `migrate-up` fails with an empty database URL, ensure `.env` exists and `DATABASE_URL` is set (the Makefile loads `.env` automatically).
-
-4. Start the API:
-
-   ```bash
-   make run
-   ```
-
-5. Health check:
-
-   ```bash
-   curl -s http://localhost:8080/api/v1/health | jq
-   ```
-
-6. API docs (Swagger UI, disabled when `APP_ENV=production`):
-
-   Open in a browser: [http://localhost:8080/api/v1/docs/](http://localhost:8080/api/v1/docs/)
-
-   Raw OpenAPI spec: [http://localhost:8080/api/v1/docs/openapi.yaml](http://localhost:8080/api/v1/docs/openapi.yaml)
+From another terminal, run `curl -fsS http://localhost:8080/api/v1/health`.
+Stop the API with Ctrl-C, then stop PostgreSQL with
+`pg_ctl -D "$PGHOST/data" -m fast -w stop`. To restart, set `PGHOST` to the
+saved directory and repeat the start command. The temporary cluster is for
+disposable development data and may be removed by the OS.
 
 ## Azure (full-stack testing)
 
